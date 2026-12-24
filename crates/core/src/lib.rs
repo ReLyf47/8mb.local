@@ -11,6 +11,7 @@ pub mod metadata;
 pub mod pipeline;
 pub mod preview;
 pub mod probe;
+pub mod process;
 pub mod progress;
 pub mod settings;
 pub mod version;

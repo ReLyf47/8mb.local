@@ -192,12 +192,25 @@ impl SettingsView {
                 section_label(ui, "Graphics & Video Acceleration");
                 ui.add_space(6.0);
                 if caps.gpus.is_empty() && caps.dri_devices.is_empty() {
-                    ui.label(
-                        egui::RichText::new(
-                            "No dedicated GPU or DRI render node detected (CPU fallback active).",
-                        )
-                        .color(TEXT_MUTED),
-                    );
+                    if hw.hw_type != "cpu" && !hw.hw_type.is_empty() {
+                        ui.horizontal(|ui| {
+                            pill_badge(
+                                ui,
+                                &hw.hw_type.to_uppercase(),
+                                ACCENT_BLUE,
+                                ACCENT_BG,
+                                ACCENT_BLUE,
+                            );
+                            ui.label("Hardware video acceleration active");
+                        });
+                    } else {
+                        ui.label(
+                            egui::RichText::new(
+                                "No dedicated GPU or hardware accelerator detected (CPU fallback active).",
+                            )
+                            .color(TEXT_MUTED),
+                        );
+                    }
                 } else {
                     for gpu in &caps.gpus {
                         ui.horizontal(|ui| {
@@ -451,12 +464,23 @@ impl SettingsView {
             );
             ui.add_space(8.0);
 
-            for group in [
+            #[cfg(windows)]
+            let codec_groups = [
+                CodecGroup::Nvidia,
+                CodecGroup::Intel,
+                CodecGroup::Amd,
+                CodecGroup::Windows,
+                CodecGroup::Cpu,
+            ];
+            #[cfg(not(windows))]
+            let codec_groups = [
                 CodecGroup::Nvidia,
                 CodecGroup::Intel,
                 CodecGroup::Vaapi,
                 CodecGroup::Cpu,
-            ] {
+            ];
+
+            for group in codec_groups {
                 ui.label(
                     egui::RichText::new(group.label())
                         .strong()
@@ -533,10 +557,15 @@ impl SettingsView {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if let Some(ref mut d) = self.custom_out_draft {
+                        let hint_compressed = if cfg!(windows) {
+                            r"C:\Users\You\Videos\Compressed"
+                        } else {
+                            "/home/user/Videos/Compressed"
+                        };
                         ui.add(
                             egui::TextEdit::singleline(d)
                                 .desired_width(340.0)
-                                .hint_text("/home/user/Videos/Compressed"),
+                                .hint_text(hint_compressed),
                         );
                     }
                     if ui.add(secondary_button("Browse…")).clicked() {
@@ -654,10 +683,15 @@ impl SettingsView {
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("Input Folder").color(TEXT_MUTED));
                     ui.horizontal(|ui| {
+                        let hint_drop = if cfg!(windows) {
+                            r"C:\Users\You\Videos\Drop"
+                        } else {
+                            "/home/user/Videos/Drop"
+                        };
                         ui.add(
                             egui::TextEdit::singleline(&mut fw.input_folder)
                                 .desired_width(320.0)
-                                .hint_text("/home/user/Videos/Drop"),
+                                .hint_text(hint_drop),
                         );
                         if ui.add(secondary_button("Browse…")).clicked() {
                             pick_req = Some(FolderPickTarget::WatchInput);

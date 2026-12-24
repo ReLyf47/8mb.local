@@ -6,7 +6,7 @@ embed Python, Docker, a WebView, or a bundled FFmpeg executable.
 
 ## Install the Android app
 
-1. Open [GitHub Releases](https://github.com/JMS1717/8mb.local/releases) on your
+1. Open [GitHub Releases](https://github.com/ReLyf47/8mb.local/releases) on your
    phone or tablet and download the APK listed under Android.
 2. Open the downloaded APK. If Android asks, allow this browser or file manager
    to install apps, then finish installing. You can turn that permission off

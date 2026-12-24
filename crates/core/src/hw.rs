@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
 use crate::constants::{
-    AMF_ENCODERS, AV1_NVENC, AV1_QSV, AV1_VAAPI, CPU_ENCODERS, CodecFamily, H264_NVENC, H264_QSV,
-    H264_VAAPI, H264_VIDEOTOOLBOX, HEVC_NVENC, HEVC_QSV, HEVC_VAAPI, HEVC_VIDEOTOOLBOX, LIBX264,
-    MF_ENCODERS, QSV_ENCODERS, SVT_AV1, VAAPI_ENCODERS, VIDEOTOOLBOX_ENCODERS, is_cpu_encoder,
-    is_hw_encoder,
+    AMF_ENCODERS, AV1_AMF, AV1_MF, AV1_NVENC, AV1_QSV, AV1_VAAPI, CPU_ENCODERS, CodecFamily,
+    H264_AMF, H264_MF, H264_NVENC, H264_QSV, H264_VAAPI, H264_VIDEOTOOLBOX, HEVC_AMF, HEVC_MF,
+    HEVC_NVENC, HEVC_QSV, HEVC_VAAPI, HEVC_VIDEOTOOLBOX, LIBX264, MF_ENCODERS, QSV_ENCODERS,
+    SVT_AV1, VAAPI_ENCODERS, VIDEOTOOLBOX_ENCODERS, is_cpu_encoder, is_hw_encoder,
 };
+use crate::process::{configure_std_command, resolve_binary};
 
 static INVENTORY_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
 
@@ -136,56 +137,59 @@ impl SystemCapabilities {
 
 pub fn gpu_env() -> HashMap<String, String> {
     let mut env: HashMap<String, String> = std::env::vars().collect();
-    env.entry("NVIDIA_VISIBLE_DEVICES".into())
-        .or_insert_with(|| "all".into());
-    env.entry("NVIDIA_DRIVER_CAPABILITIES".into())
-        .or_insert_with(|| "compute,video,utility".into());
+    #[cfg(unix)]
+    {
+        env.entry("NVIDIA_VISIBLE_DEVICES".into())
+            .or_insert_with(|| "all".into());
+        env.entry("NVIDIA_DRIVER_CAPABILITIES".into())
+            .or_insert_with(|| "compute,video,utility".into());
 
-    let lib_candidates = [
-        "/usr/local/nvidia/lib64",
-        "/usr/local/nvidia/lib",
-        "/usr/local/cuda/lib64",
-        "/usr/local/cuda/lib",
-        "/usr/lib/wsl/lib",
-        "/usr/lib/aarch64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu/dri",
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/x86_64-linux-gnu/dri",
-        "/usr/lib/dri",
-    ];
-    let existing_ld = env.get("LD_LIBRARY_PATH").cloned().unwrap_or_default();
-    let mut ld_parts: Vec<String> = existing_ld
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    for p in lib_candidates {
-        if Path::new(p).is_dir() && !ld_parts.iter().any(|x| x == p) {
-            ld_parts.push(p.into());
+        let lib_candidates = [
+            "/usr/local/nvidia/lib64",
+            "/usr/local/nvidia/lib",
+            "/usr/local/cuda/lib64",
+            "/usr/local/cuda/lib",
+            "/usr/lib/wsl/lib",
+            "/usr/lib/aarch64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu/dri",
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/x86_64-linux-gnu/dri",
+            "/usr/lib/dri",
+        ];
+        let existing_ld = env.get("LD_LIBRARY_PATH").cloned().unwrap_or_default();
+        let mut ld_parts: Vec<String> = existing_ld
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        for p in lib_candidates {
+            if Path::new(p).is_dir() && !ld_parts.iter().any(|x| x == p) {
+                ld_parts.push(p.into());
+            }
         }
-    }
-    if !ld_parts.is_empty() {
-        env.insert("LD_LIBRARY_PATH".into(), ld_parts.join(":"));
-    }
+        if !ld_parts.is_empty() {
+            env.insert("LD_LIBRARY_PATH".into(), ld_parts.join(":"));
+        }
 
-    let existing_va = env.get("LIBVA_DRIVERS_PATH").cloned().unwrap_or_default();
-    let mut va_parts: Vec<String> = existing_va
-        .split(':')
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    for p in [
-        "/usr/local/lib/dri",
-        "/usr/lib/aarch64-linux-gnu/dri",
-        "/usr/lib/x86_64-linux-gnu/dri",
-        "/usr/lib/dri",
-    ] {
-        if Path::new(p).is_dir() && !va_parts.iter().any(|x| x == p) {
-            va_parts.push(p.into());
+        let existing_va = env.get("LIBVA_DRIVERS_PATH").cloned().unwrap_or_default();
+        let mut va_parts: Vec<String> = existing_va
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        for p in [
+            "/usr/local/lib/dri",
+            "/usr/lib/aarch64-linux-gnu/dri",
+            "/usr/lib/x86_64-linux-gnu/dri",
+            "/usr/lib/dri",
+        ] {
+            if Path::new(p).is_dir() && !va_parts.iter().any(|x| x == p) {
+                va_parts.push(p.into());
+            }
         }
-    }
-    if !va_parts.is_empty() {
-        env.insert("LIBVA_DRIVERS_PATH".into(), va_parts.join(":"));
+        if !va_parts.is_empty() {
+            env.insert("LIBVA_DRIVERS_PATH".into(), va_parts.join(":"));
+        }
     }
 
     env
@@ -196,12 +200,13 @@ fn run_short_command(
     args: &[&str],
     timeout: Duration,
 ) -> Option<std::process::Output> {
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(resolve_binary(program));
     cmd.args(args)
         .envs(gpu_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    configure_std_command(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -345,6 +350,7 @@ fn check_nvidia() -> bool {
             String::from_utf8_lossy(&hw.stderr)
         )
         .to_ascii_lowercase();
+        #[cfg(target_os = "linux")]
         if out.contains("cuda")
             && ["/dev/nvidiactl", "/dev/nvidia0", "/dev/dxg"]
                 .iter()
@@ -352,6 +358,8 @@ fn check_nvidia() -> bool {
         {
             return true;
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = out;
     }
     false
 }
@@ -387,6 +395,9 @@ fn device_vendor(device_path: &str) -> String {
 }
 
 pub fn discover_vaapi_devices() -> Vec<VaapiDevice> {
+    if cfg!(not(target_os = "linux")) {
+        return Vec::new();
+    }
     let mut paths = Vec::new();
     let preferred = std::env::var("VAAPI_DEVICE").unwrap_or_default();
     let preferred = preferred.trim().to_string();
@@ -475,6 +486,39 @@ fn probe_qsv(encoder_name: &str, device: &str) -> (bool, String) {
         Some(out) => (false, summarize_probe_error(&out.stderr)),
         None => (false, "Encode probe timed out".into()),
     }
+}
+
+fn probe_windows_native_encoder(encoder_name: &str) -> (bool, String) {
+    let attempts: Vec<Vec<&str>> = if is_qsv_encoder(encoder_name) {
+        vec![vec!["-init_hw_device", "qsv=hw"], vec![]]
+    } else {
+        vec![vec![]]
+    };
+    let mut last_err = "Windows native probe failed".to_string();
+    for init_flags in attempts {
+        let mut args: Vec<&str> = vec!["-nostdin", "-y", "-hide_banner", "-loglevel", "error"];
+        args.extend(init_flags);
+        args.extend([
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=256x256:d=0.1:r=1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            encoder_name,
+        ]);
+        if MF_ENCODERS.contains(&encoder_name) {
+            args.extend(["-hw_encoding", "1"]);
+        }
+        args.extend(["-frames:v", "1", "-f", "null", "-"]);
+        match run_short_command("ffmpeg", &args, Duration::from_secs(20)) {
+            Some(out) if out.status.success() => return (true, "Encode OK".into()),
+            Some(out) => last_err = summarize_probe_error(&out.stderr),
+            None => last_err = "Encode probe timed out".into(),
+        }
+    }
+    (false, last_err)
 }
 
 fn probe_vaapi(encoder_name: &str, device: &str) -> (bool, String) {
@@ -675,36 +719,77 @@ pub fn detect_hw_and_validate() -> HwInfo {
         .collect();
 
     let mut candidates: Vec<Candidate> = Vec::new();
-    if has_nvidia {
-        for enc in [H264_NVENC, HEVC_NVENC, AV1_NVENC] {
-            if encoder_in_inventory(enc, &encoder_inventory) {
-                candidates.push(Candidate {
-                    encoder: enc,
-                    device: None,
-                    hw_type: "nvidia".into(),
-                });
-            }
-        }
-    }
-    for dev in &vaapi_devices {
-        if qsv_allowed(dev) {
-            for enc in [H264_QSV, HEVC_QSV, AV1_QSV] {
+    if cfg!(windows) {
+        if has_nvidia {
+            for enc in [H264_NVENC, HEVC_NVENC, AV1_NVENC] {
                 if encoder_in_inventory(enc, &encoder_inventory) {
                     candidates.push(Candidate {
                         encoder: enc,
-                        device: Some(dev.path.clone()),
-                        hw_type: "intel_qsv".into(),
+                        device: None,
+                        hw_type: "nvidia".into(),
                     });
                 }
             }
         }
-        for enc in [H264_VAAPI, HEVC_VAAPI, AV1_VAAPI] {
+        for enc in [H264_QSV, HEVC_QSV, AV1_QSV] {
             if encoder_in_inventory(enc, &encoder_inventory) {
                 candidates.push(Candidate {
                     encoder: enc,
-                    device: Some(dev.path.clone()),
-                    hw_type: format!("{}_vaapi", dev.vendor),
+                    device: None,
+                    hw_type: "intel_qsv".into(),
                 });
+            }
+        }
+        for &enc in AMF_ENCODERS {
+            if encoder_in_inventory(enc, &encoder_inventory) {
+                candidates.push(Candidate {
+                    encoder: enc,
+                    device: None,
+                    hw_type: "amd_amf".into(),
+                });
+            }
+        }
+        for &enc in MF_ENCODERS {
+            if encoder_in_inventory(enc, &encoder_inventory) {
+                candidates.push(Candidate {
+                    encoder: enc,
+                    device: None,
+                    hw_type: "media_foundation".into(),
+                });
+            }
+        }
+    } else {
+        if has_nvidia {
+            for enc in [H264_NVENC, HEVC_NVENC, AV1_NVENC] {
+                if encoder_in_inventory(enc, &encoder_inventory) {
+                    candidates.push(Candidate {
+                        encoder: enc,
+                        device: None,
+                        hw_type: "nvidia".into(),
+                    });
+                }
+            }
+        }
+        for dev in &vaapi_devices {
+            if qsv_allowed(dev) {
+                for enc in [H264_QSV, HEVC_QSV, AV1_QSV] {
+                    if encoder_in_inventory(enc, &encoder_inventory) {
+                        candidates.push(Candidate {
+                            encoder: enc,
+                            device: Some(dev.path.clone()),
+                            hw_type: "intel_qsv".into(),
+                        });
+                    }
+                }
+            }
+            for enc in [H264_VAAPI, HEVC_VAAPI, AV1_VAAPI] {
+                if encoder_in_inventory(enc, &encoder_inventory) {
+                    candidates.push(Candidate {
+                        encoder: enc,
+                        device: Some(dev.path.clone()),
+                        hw_type: format!("{}_vaapi", dev.vendor),
+                    });
+                }
             }
         }
     }
@@ -725,7 +810,13 @@ pub fn detect_hw_and_validate() -> HwInfo {
             std::thread::spawn(move || {
                 let mut outcomes = Vec::new();
                 for c in group {
-                    let (passed, msg) = if is_qsv_encoder(c.encoder) {
+                    let (passed, msg) = if cfg!(windows)
+                        && (is_qsv_encoder(c.encoder)
+                            || AMF_ENCODERS.contains(&c.encoder)
+                            || MF_ENCODERS.contains(&c.encoder))
+                    {
+                        probe_windows_native_encoder(c.encoder)
+                    } else if is_qsv_encoder(c.encoder) {
                         if let Some(ref dev) = c.device {
                             probe_qsv(c.encoder, dev)
                         } else {
@@ -858,7 +949,11 @@ pub fn detect_hw_and_validate() -> HwInfo {
         upload_method = Some("cuda".into());
     } else if selected_hw.iter().any(|e| QSV_ENCODERS.contains(e)) {
         hw_type = "intel_qsv".into();
-        decode_method = Some("vaapi".into());
+        decode_method = if cfg!(windows) {
+            Some("software".into())
+        } else {
+            Some("vaapi".into())
+        };
         upload_method = Some("qsv".into());
     } else if selected_hw.iter().any(|e| AMF_ENCODERS.contains(e)) {
         hw_type = "amd_amf".into();
@@ -931,6 +1026,12 @@ pub fn choose_best_codec(hw_info: &HwInfo) -> String {
         AV1_QSV,
         HEVC_QSV,
         H264_QSV,
+        AV1_AMF,
+        HEVC_AMF,
+        H264_AMF,
+        AV1_MF,
+        HEVC_MF,
+        H264_MF,
         HEVC_VIDEOTOOLBOX,
         H264_VIDEOTOOLBOX,
         AV1_VAAPI,
@@ -943,6 +1044,10 @@ pub fn choose_best_codec(hw_info: &HwInfo) -> String {
     for enc in preferred_order {
         if let Some(res) = hw_info.encoder_test_results.get(enc) {
             if res.encode_passed {
+                return enc.to_string();
+            }
+        } else if let Some(&passed) = hw_info.tested_encoders.get(enc) {
+            if passed {
                 return enc.to_string();
             }
         } else if hw_info.available_encoders.values().any(|v| v == enc) {
@@ -1010,6 +1115,9 @@ fn hardware_mapping(encoder: &str, hw_info: &HwInfo) -> (Vec<String>, Vec<String
         return (flags, Vec::new());
     }
     if QSV_ENCODERS.contains(&encoder) {
+        if cfg!(windows) {
+            return (vec!["-pix_fmt".into(), "nv12".into()], Vec::new());
+        }
         let device = device_for_encoder(encoder, hw_info);
         return (
             Vec::new(),
@@ -1112,8 +1220,8 @@ pub fn enabled_codecs_for_ui(hw_info: &HwInfo, visibility: &BTreeMap<String, boo
 
     // Hardware encoders that passed probe
     for enc in [
-        AV1_NVENC, HEVC_NVENC, H264_NVENC, AV1_QSV, HEVC_QSV, H264_QSV, AV1_VAAPI, HEVC_VAAPI,
-        H264_VAAPI,
+        AV1_NVENC, HEVC_NVENC, H264_NVENC, AV1_QSV, HEVC_QSV, H264_QSV, AV1_AMF, HEVC_AMF,
+        H264_AMF, AV1_MF, HEVC_MF, H264_MF, AV1_VAAPI, HEVC_VAAPI, H264_VAAPI,
     ] {
         if hw_info.tested_encoders.get(enc).copied().unwrap_or(false) && check_vis(enc) {
             enabled.push(enc.into());
@@ -1155,5 +1263,31 @@ mod tests {
         let (cpu_enc, cpu_fl, _) = map_codec_to_hw(LIBX264, &hw);
         assert_eq!(cpu_enc, LIBX264);
         assert!(cpu_fl.contains(&"high".into()));
+    }
+
+    #[test]
+    fn choose_best_codec_and_ui_include_amf_and_mf() {
+        let mut hw = HwInfo::default();
+        hw.available_cpu_encoders.push(LIBX264.into());
+        hw.tested_encoders.insert(HEVC_AMF.into(), true);
+        hw.tested_encoders.insert(H264_MF.into(), true);
+        hw.encoder_test_results.insert(
+            HEVC_AMF.into(),
+            EncoderTestResult {
+                codec: HEVC_AMF.into(),
+                actual_encoder: HEVC_AMF.into(),
+                encode_passed: true,
+                encode_message: "Encode OK".into(),
+                decode_passed: None,
+                decode_message: None,
+            },
+        );
+        assert_eq!(choose_best_codec(&hw), HEVC_AMF);
+
+        let vis = BTreeMap::new();
+        let enabled = enabled_codecs_for_ui(&hw, &vis);
+        assert!(enabled.contains(&HEVC_AMF.to_string()));
+        assert!(enabled.contains(&H264_MF.to_string()));
+        assert!(enabled.contains(&LIBX264.to_string()));
     }
 }

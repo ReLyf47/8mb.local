@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod app;
 mod cli;
 mod theme;
@@ -21,7 +26,27 @@ fn load_window_icon() -> Option<egui::IconData> {
     })
 }
 
+#[cfg(windows)]
+fn attach_parent_console_if_cli() {
+    if std::env::args_os().len() > 1 {
+        unsafe extern "system" {
+            fn GetStdHandle(n_std_handle: u32) -> isize;
+            fn AttachConsole(dw_process_id: u32) -> i32;
+        }
+        unsafe {
+            // Only attach when stdout isn't already redirected to a file or pipe
+            let stdout = GetStdHandle((-11_i32) as u32);
+            if stdout == 0 || stdout == -1 {
+                let _ = AttachConsole(u32::MAX);
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    attach_parent_console_if_cli();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

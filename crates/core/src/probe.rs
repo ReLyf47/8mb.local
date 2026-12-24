@@ -13,6 +13,7 @@ use crate::metadata::{
     coded_to_display_dimensions, infer_rotation_from_display_aspect_ratio,
     normalize_rotation_degrees,
 };
+use crate::process::{configure_std_command, ffprobe_bin};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaInfo {
@@ -196,6 +197,7 @@ fn run_command_with_timeout(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    configure_std_command(cmd);
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             CoreError::Probe("ffprobe binary was not found on PATH".into())
@@ -267,7 +269,8 @@ pub fn ffprobe_info(input_path: &Path, allow_audio_only: bool) -> CoreResult<Med
     let path_str = input_path.to_string_lossy().to_string();
     let sec_args = ffmpeg_input_security_args();
 
-    let mut cmd = Command::new("ffprobe");
+    let ffprobe_program = ffprobe_bin();
+    let mut cmd = Command::new(&ffprobe_program);
     cmd.args(["-v", "error"]);
     cmd.args(&sec_args);
     cmd.args([
@@ -288,7 +291,7 @@ pub fn ffprobe_info(input_path: &Path, allow_audio_only: bool) -> CoreResult<Med
         serde_json::from_slice(&output.stdout)
             .map_err(|e| CoreError::Probe(format!("ffprobe returned invalid JSON: {e}")))?
     } else {
-        let mut cmd_fb = Command::new("ffprobe");
+        let mut cmd_fb = Command::new(&ffprobe_program);
         cmd_fb.args(["-v", "error"]);
         cmd_fb.args(&sec_args);
         cmd_fb.args([

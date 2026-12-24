@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Native Linux GPU workstation GUI and CLI for 8mb.local"
+description = "Native GPU workstation GUI and CLI for 8mb.local (Linux & Windows)"
 
 [[bin]]
 name = "8mblocal"

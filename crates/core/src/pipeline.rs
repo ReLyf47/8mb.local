@@ -30,6 +30,9 @@ use crate::metadata::{
     vaapi_input_filter,
 };
 use crate::probe::{MediaInfo, ffprobe_info};
+use crate::process::{
+    configure_std_command, configure_tokio_process_group, ffmpeg_bin, kill_tokio_child_tree,
+};
 use crate::progress::{
     friendly_ffmpeg_error_hint, parse_ffmpeg_out_time, parse_ffmpeg_speed, update_speed_ewma,
 };
@@ -843,7 +846,7 @@ fn can_av1_cuvid_decode(path: &Path) -> bool {
         return false;
     }
     let sec_args = ffmpeg_input_security_args();
-    let mut cmd = std::process::Command::new("ffmpeg");
+    let mut cmd = std::process::Command::new(ffmpeg_bin());
     cmd.args([
         "-nostdin",
         "-hide_banner",
@@ -864,6 +867,7 @@ fn can_av1_cuvid_decode(path: &Path) -> bool {
     cmd.args(["-i", &path.to_string_lossy(), "-f", "null", "-"]);
     cmd.envs(gpu_env());
     cmd.stdin(Stdio::null());
+    configure_std_command(&mut cmd);
     match cmd.output() {
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
@@ -887,16 +891,7 @@ fn can_av1_cuvid_decode(path: &Path) -> bool {
 }
 
 async fn kill_async_ffmpeg(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id()
-        && pid > 0
-    {
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-        }
-    }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    kill_tokio_child_tree(child).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -919,10 +914,7 @@ async fn run_ffmpeg_and_stream(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        cmd.process_group(0);
-    }
+    configure_tokio_process_group(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -1326,7 +1318,7 @@ pub async fn run_compression_job(
             eff_kbps = eff_kbps.min(cap);
         }
         let mut cmd = vec![
-            "ffmpeg".into(),
+            ffmpeg_bin().to_string_lossy().into_owned(),
             "-nostdin".into(),
             "-hide_banner".into(),
             "-y".into(),
@@ -1954,7 +1946,7 @@ pub async fn run_compression_job(
                      t_flags: &[String]|
      -> Vec<String> {
         let mut c = vec![
-            "ffmpeg".into(),
+            ffmpeg_bin().to_string_lossy().into_owned(),
             "-nostdin".into(),
             "-hide_banner".into(),
             "-y".into(),

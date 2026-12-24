@@ -68,3 +68,118 @@ jobs:
             -o "$tmpdir/out.mp4"
           test -s "$tmpdir/out.mp4"
           ffprobe -v error -show_entries format=duration -of default=nw=1 "$tmpdir/out.mp4"
+
+  rust-test-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Ensure FFmpeg and ffprobe are installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-FfmpegBinDir {
+            $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue
+            $fp = Get-Command ffprobe -ErrorAction SilentlyContinue
+            if ($ff -and $fp) {
+              return (Split-Path -Parent $ff.Source)
+            }
+            $candidates = @(
+              'C:\ProgramData\chocolatey\bin',
+              (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links')
+            )
+            $wingetPkgs = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+            if (Test-Path -LiteralPath $wingetPkgs) {
+              Get-ChildItem -LiteralPath $wingetPkgs -Filter 'Gyan.FFmpeg*' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem -LiteralPath $_.FullName -Filter 'ffmpeg.exe' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                  $candidates += $_.DirectoryName
+                }
+              }
+            }
+            foreach ($dir in $candidates) {
+              if ($dir -and (Test-Path -LiteralPath (Join-Path $dir 'ffmpeg.exe')) -and (Test-Path -LiteralPath (Join-Path $dir 'ffprobe.exe'))) {
+                return $dir
+              }
+            }
+            return $null
+          }
+
+          $binDir = Find-FfmpegBinDir
+          if (-not $binDir) {
+            $installed = $false
+            if (Get-Command choco -ErrorAction SilentlyContinue) {
+              choco install ffmpeg --no-progress -y
+              if ($LASTEXITCODE -eq 0) { $installed = $true }
+            }
+            if (-not $installed -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+              winget install --id Gyan.FFmpeg.Essentials -e --accept-source-agreements --accept-package-agreements --silent
+              if ($LASTEXITCODE -eq 0) { $installed = $true }
+            }
+            $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $env:Path = "$machinePath;$userPath;$env:Path"
+            $binDir = Find-FfmpegBinDir
+          }
+          if (-not $binDir) {
+            throw 'FFmpeg and ffprobe could not be installed or located.'
+          }
+          $env:Path = "$binDir;$env:Path"
+          $binDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          ffmpeg -version | Select-Object -First 2 | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'ffmpeg -version failed' }
+          ffprobe -version | Select-Object -First 2 | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'ffprobe -version failed' }
+
+      - name: Verify version synchronization
+        shell: pwsh
+        run: .\scripts\check-version.ps1 -RepositoryRoot $PWD
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace --locked
+
+      - name: Smoke test native CLI with synthetic media
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --bin 8mblocal
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          $bin = '.\target\debug\8mblocal.exe'
+          & $bin --version | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw '--version failed' }
+          & $bin hw | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw 'hw failed' }
+
+          $tmpDir = Join-Path $env:RUNNER_TEMP ('8mblocal-test-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+          try {
+            $sample = Join-Path $tmpDir 'sample.mp4'
+            $compressed = Join-Path $tmpDir 'out.mp4'
+            ffmpeg -hide_banner -loglevel error -y `
+              -f lavfi -i 'testsrc=duration=4:size=1280x720:rate=30' `
+              -f lavfi -i 'sine=frequency=440:duration=4' `
+              -c:v libx264 -preset ultrafast -c:a aac $sample
+            if ($LASTEXITCODE -ne 0) { throw 'ffmpeg fixture generation failed' }
+            & $bin probe $sample | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'probe failed' }
+            & $bin compress $sample --size 1 --codec libx264 --preset p1 --audio aac -o $compressed | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'compress failed' }
+            if (-not (Test-Path -LiteralPath $compressed) -or (Get-Item -LiteralPath $compressed).Length -le 0) {
+              throw 'compressed output missing or empty'
+            }
+            ffprobe -v error -show_entries format=duration -of default=nw=1 $compressed | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'ffprobe verification failed' }
+          } finally {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }

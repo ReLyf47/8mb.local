@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use crate::constants::ffmpeg_input_security_args;
 use crate::error::{CoreError, CoreResult};
 use crate::hw::gpu_env;
+use crate::process::{configure_std_process_group, ffmpeg_bin, kill_std_child_tree};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewFrame {
@@ -17,20 +18,6 @@ pub struct PreviewFrame {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub timestamp_s: f64,
-}
-
-fn kill_child_tree(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        let pid = child.id() as libc::pid_t;
-        if pid > 0 {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 pub fn extract_frame(path: &Path, timestamp_s: f64, max_width: u32) -> CoreResult<PreviewFrame> {
@@ -49,7 +36,7 @@ pub fn extract_frame(path: &Path, timestamp_s: f64, max_width: u32) -> CoreResul
     let sec_args = ffmpeg_input_security_args();
     let vf = format!("scale='min({mw},iw)':-2");
 
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = Command::new(ffmpeg_bin());
     cmd.args([
         "-nostdin",
         "-hide_banner",
@@ -77,11 +64,7 @@ pub fn extract_frame(path: &Path, timestamp_s: f64, max_width: u32) -> CoreResul
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
+    configure_std_process_group(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -112,7 +95,7 @@ pub fn extract_frame(path: &Path, timestamp_s: f64, max_width: u32) -> CoreResul
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if start.elapsed() >= Duration::from_secs(15) {
-                    kill_child_tree(&mut child);
+                    kill_std_child_tree(&mut child);
                     let _ = stdout_handle.join();
                     let err_txt = stderr_handle.join().unwrap_or_default();
                     let err_str = String::from_utf8_lossy(&err_txt).trim().to_string();
@@ -125,7 +108,7 @@ pub fn extract_frame(path: &Path, timestamp_s: f64, max_width: u32) -> CoreResul
                 std::thread::sleep(Duration::from_millis(15));
             }
             Err(e) => {
-                kill_child_tree(&mut child);
+                kill_std_child_tree(&mut child);
                 return Err(CoreError::Probe(format!("Preview wait failed: {e}")));
             }
         }
@@ -282,7 +265,7 @@ impl VideoPlayerSession {
         let sec_args = ffmpeg_input_security_args();
         let vf = format!("scale={w}:{h},fps={fps}");
 
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = Command::new(ffmpeg_bin());
         cmd.args([
             "-nostdin",
             "-hide_banner",
@@ -306,11 +289,7 @@ impl VideoPlayerSession {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        configure_std_process_group(&mut cmd);
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -324,7 +303,7 @@ impl VideoPlayerSession {
         };
 
         let Some(mut stdout) = child.stdout.take() else {
-            kill_child_tree(&mut child);
+            kill_std_child_tree(&mut child);
             return;
         };
 
@@ -383,7 +362,7 @@ impl VideoPlayerSession {
             frame_idx += 1;
         }
 
-        kill_child_tree(&mut child);
+        kill_std_child_tree(&mut child);
         if !stop_flag.lock().map(|g| *g).unwrap_or(true) {
             let final_ts = start_s + (frame_idx as f64 / fps);
             let _ = tx.send(PlayerEvent::Ended(final_ts));
