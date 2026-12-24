@@ -1,6 +1,13 @@
 name: Build native Windows app
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Optional git ref to build'
+        required: false
+        type: string
+        default: ''
   pull_request:
     paths:
       - 'Cargo.toml'
@@ -10,9 +17,6 @@ on:
       - 'crates/**'
       - 'scripts/**'
       - '.github/workflows/windows-native.yml'
-  push:
-    branches: [main, master]
-    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
@@ -32,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

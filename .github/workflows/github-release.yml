@@ -1,22 +1,33 @@
-name: Publish GitHub Release from verified builds
+name: Release (Linux & Windows)
 
 on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Git tag to release (e.g. v144.0.1)'
-        required: true
+        description: 'Git tag to release (leave blank for rolling v<version>-rc)'
+        required: false
+        default: ''
         type: string
       title:
-        description: 'GitHub Release title'
-        required: true
+        description: 'Optional GitHub Release title'
+        required: false
+        default: ''
         type: string
+      prerelease:
+        description: 'Mark release as Pre-release (auto-true for RCs / tags with -)'
+        required: false
+        type: boolean
+        default: false
       linux_run_id:
-        description: 'Completed linux-native.yml run ID'
-        required: true
+        description: 'Optional existing linux-native.yml run ID (skips Linux build)'
+        required: false
+        default: ''
         type: string
       windows_run_id:
-        description: 'Optional completed windows-native.yml run ID'
+        description: 'Optional existing windows-native.yml run ID (skips Windows build)'
         required: false
         default: ''
         type: string
@@ -25,31 +36,63 @@ on:
         required: false
         default: ''
         type: string
-      mark_latest:
-        description: 'Mark as Latest release'
-        required: false
-        type: boolean
-        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
   actions: read
 
 jobs:
+  build-linux:
+    if: ${{ !inputs.linux_run_id }}
+    uses: ./.github/workflows/linux-native.yml
+    with:
+      ref: ${{ inputs.tag || '' }}
+
+  build-windows:
+    if: ${{ !inputs.windows_run_id }}
+    uses: ./.github/workflows/windows-native.yml
+    with:
+      ref: ${{ inputs.tag || '' }}
+
   publish-release:
+    needs: [build-linux, build-windows]
+    if: >-
+      always() &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Check out release tag
+      - name: Check out release ref
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.tag || '' }}
 
-      - name: Download verified platform artifacts
+      - name: Download built Linux artifacts
+        if: ${{ !inputs.linux_run_id }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: 8mblocal-linux-*
+          path: /tmp/release/raw/linux
+
+      - name: Download built Windows artifacts
+        if: ${{ !inputs.windows_run_id }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: 8mblocal-windows-*
+          path: /tmp/release/raw/windows
+
+      - name: Download manual platform run artifacts
         run: |
-          mkdir -p /tmp/release/raw /tmp/release/assets
-          gh run download "${{ inputs.linux_run_id }}" --dir /tmp/release/raw/linux
+          mkdir -p /tmp/release/raw/linux /tmp/release/raw/windows /tmp/release/raw/android
+          if [[ -n "${{ inputs.linux_run_id }}" ]]; then
+            gh run download "${{ inputs.linux_run_id }}" --dir /tmp/release/raw/linux
+          fi
           if [[ -n "${{ inputs.windows_run_id }}" ]]; then
             gh run download "${{ inputs.windows_run_id }}" --dir /tmp/release/raw/windows
           fi
@@ -57,11 +100,66 @@ jobs:
             gh run download "${{ inputs.android_run_id }}" --dir /tmp/release/raw/android
           fi
 
-      - name: Stage assets and generate SHA256SUMS.txt
+      - name: Resolve release metadata
+        id: resolve
+        env:
+          INPUT_TAG_RAW: ${{ inputs.tag }}
+          INPUT_TITLE_RAW: ${{ inputs.title }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
           FULL_VERSION="$(tr -d '\r\n ' < VERSION)"
           DISPLAY_VERSION="$(printf '%s' "$FULL_VERSION" | cut -d. -f1-3)"
+
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            ROLLING_RC="false"
+            RELEASE_TITLE="8mb.local ${RELEASE_TAG}"
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              PRERELEASE="true"
+            else
+              PRERELEASE="false"
+            fi
+          elif [[ "${GITHUB_EVENT_NAME:-}" == "push" ]]; then
+            RELEASE_TAG="v${DISPLAY_VERSION}-rc"
+            ROLLING_RC="true"
+            PRERELEASE="true"
+            RELEASE_TITLE="8mb.local v${DISPLAY_VERSION} Release Candidate"
+          else
+            if [[ -n "${INPUT_TAG_RAW:-}" ]]; then
+              RELEASE_TAG="${INPUT_TAG_RAW}"
+              ROLLING_RC="false"
+              if [[ "${INPUT_PRERELEASE:-false}" == "true" || "$RELEASE_TAG" == *-* ]]; then
+                PRERELEASE="true"
+              else
+                PRERELEASE="false"
+              fi
+              RELEASE_TITLE="${INPUT_TITLE_RAW:-8mb.local ${RELEASE_TAG}}"
+            else
+              RELEASE_TAG="v${DISPLAY_VERSION}-rc"
+              ROLLING_RC="true"
+              PRERELEASE="true"
+              RELEASE_TITLE="${INPUT_TITLE_RAW:-8mb.local v${DISPLAY_VERSION} Release Candidate}"
+            fi
+          fi
+
+          {
+            echo "tag=${RELEASE_TAG}"
+            echo "title=${RELEASE_TITLE}"
+            echo "prerelease=${PRERELEASE}"
+            echo "rolling_rc=${ROLLING_RC}"
+            echo "display_version=${DISPLAY_VERSION}"
+            echo "full_version=${FULL_VERSION}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved release: tag=${RELEASE_TAG} title='${RELEASE_TITLE}' prerelease=${PRERELEASE} rolling_rc=${ROLLING_RC}"
+
+      - name: Stage assets and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/release/assets
+          FULL_VERSION="${{ steps.resolve.outputs.full_version }}"
+          DISPLAY_VERSION="${{ steps.resolve.outputs.display_version }}"
           VERSION_MAJOR="$(printf '%s' "$FULL_VERSION" | cut -d. -f1)"
 
           cp "/tmp/release/raw/linux/8mblocal-linux-x86_64/8mblocal-v${DISPLAY_VERSION}-linux-x86_64.tar.gz" \
@@ -71,15 +169,13 @@ jobs:
 
           for win_arch in x86_64 arm64; do
             win_zip="/tmp/release/raw/windows/8mblocal-windows-${win_arch}/8mblocal-v${DISPLAY_VERSION}-windows-${win_arch}.zip"
-            if [[ -f "$win_zip" ]]; then
-              cp "$win_zip" /tmp/release/assets/
-            fi
+            cp "$win_zip" /tmp/release/assets/
           done
 
           if [[ -d /tmp/release/raw/android/8mblocal-android-signed ]]; then
             cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.apk" \
               "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.apk"
-            cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.aab" \
+            cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${DISPLAY_VERSION}-android.aab" \
               "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.aab"
           fi
 
@@ -88,19 +184,39 @@ jobs:
           cat /tmp/release/assets/SHA256SUMS.txt
 
       - name: Build release notes from CHANGELOG.md
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          ROLLING_RC: ${{ steps.resolve.outputs.rolling_rc }}
+          DISPLAY_VERSION: ${{ steps.resolve.outputs.display_version }}
+          FULL_VERSION: ${{ steps.resolve.outputs.full_version }}
         run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          export SHORT_SHA
           python3 - <<'PY'
           import os, re
           from pathlib import Path
 
           tag = os.environ["RELEASE_TAG"]
-          full_ver = Path("VERSION").read_text(encoding="utf-8").strip()
-          display_ver = ".".join(full_ver.split(".")[:3])
+          rolling_rc = os.environ.get("ROLLING_RC") == "true"
+          display_ver = os.environ["DISPLAY_VERSION"]
+          full_ver = os.environ["FULL_VERSION"]
+          short_sha = os.environ["SHORT_SHA"]
+          branch = os.environ.get("GITHUB_REF_NAME", "main")
           changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
 
-          pattern = rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
-          m = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
-          section = m.group(1).strip() if m else f"Release {tag} ({full_ver})."
+          section = ""
+          for candidate_tag in (tag, f"v{display_ver}"):
+              pattern = rf"^## \[{re.escape(candidate_tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+              m = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+              if m:
+                  section = m.group(1).strip()
+                  break
+          if not section:
+              section = f"Release {tag} ({full_ver})."
+
+          rc_banner = ""
+          if rolling_rc:
+              rc_banner = f"> Automated Release Candidate built from `{short_sha}` on `{branch}`.\n\n"
 
           windows_lines = ""
           for win_arch, label in (("x86_64", "Windows x86_64"), ("arm64", "Windows ARM64")):
@@ -117,6 +233,7 @@ jobs:
 
           notes = (
               f"## {tag}\n\n"
+              f"{rc_banner}"
               f"{section}\n\n"
               f"### Platform Artifacts\n"
               f"- **Linux x86_64:** `8mblocal-v{display_ver}-linux-x86_64.tar.gz`\n"
@@ -127,29 +244,46 @@ jobs:
           )
           Path("/tmp/release/notes.md").write_text(notes, encoding="utf-8")
           PY
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
 
       - name: Create or update and publish GitHub Release
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.resolve.outputs.title }}
+          PRERELEASE: ${{ steps.resolve.outputs.prerelease }}
+          ROLLING_RC: ${{ steps.resolve.outputs.rolling_rc }}
         run: |
           set -euo pipefail
-          LATEST_FLAG="--latest=false"
-          if [[ "${{ inputs.mark_latest }}" == "true" ]]; then
-            LATEST_FLAG="--latest"
+          if [[ "$ROLLING_RC" == "true" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "$RELEASE_TAG" "$(git rev-parse HEAD)"
+            git push origin "refs/tags/$RELEASE_TAG" --force
           fi
-          if gh release view "${{ inputs.tag }}" >/dev/null 2>&1; then
-            gh release upload "${{ inputs.tag }}" /tmp/release/assets/* --clobber
-            gh release edit "${{ inputs.tag }}" \
-              --title "${{ inputs.title }}" \
+
+          if [[ "$PRERELEASE" == "true" ]]; then
+            PRERELEASE_FLAG="--prerelease=true"
+            LATEST_FLAG="--latest=false"
+          else
+            PRERELEASE_FLAG="--prerelease=false"
+            LATEST_FLAG="--latest=true"
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" /tmp/release/assets/* --clobber
+            gh release edit "$RELEASE_TAG" \
+              --title "$RELEASE_TITLE" \
               --notes-file /tmp/release/notes.md \
               --draft=false \
+              "$PRERELEASE_FLAG" \
               "$LATEST_FLAG"
           else
-            gh release create "${{ inputs.tag }}" \
+            gh release create "$RELEASE_TAG" \
               /tmp/release/assets/* \
-              --title "${{ inputs.title }}" \
+              --title "$RELEASE_TITLE" \
               --notes-file /tmp/release/notes.md \
+              "$PRERELEASE_FLAG" \
               "$LATEST_FLAG"
           fi
-          gh release view "${{ inputs.tag }}" --json tagName,name,url,isDraft,publishedAt,assets \
-            --jq '{tag: .tagName, name: .name, url: .url, isDraft: .isDraft, publishedAt: .publishedAt, asset_count: (.assets | length), assets: [.assets[].name]}'
+
+          gh release view "$RELEASE_TAG" --json tagName,name,url,isDraft,isPrerelease,publishedAt,assets \
+            --jq '{tag: .tagName, name: .name, url: .url, isDraft: .isDraft, isPrerelease: .isPrerelease, publishedAt: .publishedAt, asset_count: (.assets | length), assets: [.assets[].name]}'
