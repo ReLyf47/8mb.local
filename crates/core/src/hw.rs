@@ -136,9 +136,13 @@ impl SystemCapabilities {
 }
 
 pub fn gpu_env() -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = std::env::vars().collect();
+    #[cfg(not(unix))]
+    {
+        std::env::vars().collect()
+    }
     #[cfg(unix)]
     {
+        let mut env: HashMap<String, String> = std::env::vars().collect();
         env.entry("NVIDIA_VISIBLE_DEVICES".into())
             .or_insert_with(|| "all".into());
         env.entry("NVIDIA_DRIVER_CAPABILITIES".into())
@@ -190,9 +194,9 @@ pub fn gpu_env() -> HashMap<String, String> {
         if !va_parts.is_empty() {
             env.insert("LIBVA_DRIVERS_PATH".into(), va_parts.join(":"));
         }
-    }
 
-    env
+        env
+    }
 }
 
 fn run_short_command(
@@ -339,6 +343,7 @@ fn check_nvidia() -> bool {
     {
         return true;
     }
+    #[cfg(target_os = "linux")]
     if let Some(hw) = run_short_command(
         "ffmpeg",
         &["-hide_banner", "-hwaccels"],
@@ -350,7 +355,6 @@ fn check_nvidia() -> bool {
             String::from_utf8_lossy(&hw.stderr)
         )
         .to_ascii_lowercase();
-        #[cfg(target_os = "linux")]
         if out.contains("cuda")
             && ["/dev/nvidiactl", "/dev/nvidia0", "/dev/dxg"]
                 .iter()
@@ -358,8 +362,6 @@ fn check_nvidia() -> bool {
         {
             return true;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = out;
     }
     false
 }

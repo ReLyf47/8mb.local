@@ -29,13 +29,15 @@ fn load_window_icon() -> Option<egui::IconData> {
 #[cfg(windows)]
 fn attach_parent_console_if_cli() {
     if std::env::args_os().len() > 1 {
+        #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GetStdHandle(n_std_handle: u32) -> isize;
             fn AttachConsole(dw_process_id: u32) -> i32;
         }
         unsafe {
             // Only attach when stdout isn't already redirected to a file or pipe
-            let stdout = GetStdHandle((-11_i32) as u32);
+            // STD_OUTPUT_HANDLE = (DWORD)-11 = 0xFFFF_FFF5, ATTACH_PARENT_PROCESS = u32::MAX
+            let stdout = GetStdHandle(0xFFFF_FFF5_u32);
             if stdout == 0 || stdout == -1 {
                 let _ = AttachConsole(u32::MAX);
             }

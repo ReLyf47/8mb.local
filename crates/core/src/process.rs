@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::process::Stdio;
 use std::process::{Child, Command};
 
 #[cfg(windows)]
