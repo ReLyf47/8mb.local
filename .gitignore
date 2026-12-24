@@ -4,51 +4,28 @@ Thumbs.db
 .vscode/
 .cursor/
 
-# Python
-__pycache__/
-*.pyc
-.venv/
+# Rust build & release artifacts
+target/
+dist/
+*.tar.gz
+*.sha256
+
+# Android
 .gradle/
 android/.gradle/
 android/local.properties
-.codex-remote-attachments/
 android/physical-codec-report.json
 android/play/source-screenshots/
-
-# Node
-node_modules/
-.pnpm-store/
-frontend/.svelte-kit/
-frontend/build/
-
-# Env files
-.env
-
-# Release signing material (never commit private keys)
 *.jks
 *.keystore
 *.p12
 *.pfx
 android/keystore.properties
 
-# Local artifacts
-uploads/*
-!uploads/.gitkeep
-outputs/*
-!outputs/.gitkeep
-build/
-dist/
-windows/ffmpeg/
-
-# Test media files (binary)
+# Env & local test media
+.env
+*.env.local
 test.mp4
 host-vid.mp4
 test-artifacts/
 tests/media/generated/
-8MB-REMOTE-TEST-LOGS/
-8MB-LOCAL-TEST-LOGS/
-
-# Docker
-*.env.local
-state/
-redis-data/

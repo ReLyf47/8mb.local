@@ -11,17 +11,14 @@ on:
         description: 'GitHub Release title'
         required: true
         type: string
-      windows_run_id:
-        description: 'Completed windows-exe.yml run ID'
-        required: true
-        type: string
-      macos_run_id:
-        description: 'Completed macos-arm64.yml run ID'
+      linux_run_id:
+        description: 'Completed linux-native.yml run ID'
         required: true
         type: string
       android_run_id:
-        description: 'Completed android-release.yml run ID'
-        required: true
+        description: 'Optional completed android-release.yml run ID'
+        required: false
+        default: ''
         type: string
       mark_latest:
         description: 'Mark as Latest release'
@@ -47,9 +44,10 @@ jobs:
       - name: Download verified platform artifacts
         run: |
           mkdir -p /tmp/release/raw /tmp/release/assets
-          gh run download "${{ inputs.windows_run_id }}" --dir /tmp/release/raw/windows
-          gh run download "${{ inputs.macos_run_id }}" --dir /tmp/release/raw/macos
-          gh run download "${{ inputs.android_run_id }}" --dir /tmp/release/raw/android
+          gh run download "${{ inputs.linux_run_id }}" --dir /tmp/release/raw/linux
+          if [[ -n "${{ inputs.android_run_id }}" ]]; then
+            gh run download "${{ inputs.android_run_id }}" --dir /tmp/release/raw/android
+          fi
 
       - name: Stage assets and generate SHA256SUMS.txt
         run: |
@@ -58,31 +56,17 @@ jobs:
           DISPLAY_VERSION="$(printf '%s' "$FULL_VERSION" | cut -d. -f1-3)"
           VERSION_MAJOR="$(printf '%s' "$FULL_VERSION" | cut -d. -f1)"
 
-          cp /tmp/release/raw/windows/8mblocal-windows-x64/8mblocal.exe \
-            "/tmp/release/assets/8mblocal-v${DISPLAY_VERSION}-windows-x64.exe"
-          cp /tmp/release/raw/windows/8mblocal-windows-x64/8mblocal-Setup.exe \
-            "/tmp/release/assets/8mblocal-Setup-v${DISPLAY_VERSION}-x64.exe"
-          cp /tmp/release/raw/windows/8mblocal-windows-arm64/8mblocal.exe \
-            "/tmp/release/assets/8mblocal-v${DISPLAY_VERSION}-windows-arm64.exe"
-          cp /tmp/release/raw/windows/8mblocal-windows-arm64/8mblocal-Setup-arm64.exe \
-            "/tmp/release/assets/8mblocal-Setup-v${DISPLAY_VERSION}-arm64.exe"
-          cp "/tmp/release/raw/windows/8mblocal-msix-store-submission-x64/8mblocal_${FULL_VERSION}_x64.msix" \
+          cp "/tmp/release/raw/linux/8mblocal-linux-x86_64/8mblocal-v${DISPLAY_VERSION}-linux-x86_64.tar.gz" \
             /tmp/release/assets/
-          cp "/tmp/release/raw/windows/8mblocal-msix-store-submission-arm64/8mblocal_${FULL_VERSION}_arm64.msix" \
+          cp "/tmp/release/raw/linux/8mblocal-linux-arm64/8mblocal-v${DISPLAY_VERSION}-linux-arm64.tar.gz" \
             /tmp/release/assets/
-          cp "/tmp/release/raw/macos/8mblocal-macos-arm64/8mblocal_${FULL_VERSION}_macos_arm64.dmg" \
-            /tmp/release/assets/
-          cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.apk" \
-            "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.apk"
-          cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.aab" \
-            "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.aab"
 
-          zip -j "/tmp/release/assets/8mblocal-v${DISPLAY_VERSION}-docker-compose-configs.zip" \
-            docker-compose.yml \
-            docker-compose.cpu.yml \
-            docker-compose.vaapi.yml \
-            docker-compose.arm64.yml \
-            docker-compose.arm64-vaapi.yml
+          if [[ -d /tmp/release/raw/android/8mblocal-android-signed ]]; then
+            cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.apk" \
+              "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.apk"
+            cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.aab" \
+              "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.aab"
+          fi
 
           (cd /tmp/release/assets && sha256sum * > SHA256SUMS.txt)
           ls -lh /tmp/release/assets
@@ -103,19 +87,20 @@ jobs:
           m = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
           section = m.group(1).strip() if m else f"Release {tag} ({full_ver})."
 
+          android_lines = ""
+          if Path(f"/tmp/release/assets/8mblocal-{display_ver}-android.apk").is_file():
+              android_lines = (
+                  f"- **Android:** `8mblocal-{display_ver}-android.apk` (signed), "
+                  f"`8mblocal-{display_ver}-android.aab` (Google Play bundle)\n"
+              )
+
           notes = (
               f"## {tag}\n\n"
               f"{section}\n\n"
-              f"### Docker Hub\n"
-              f"Multi-architecture image (`linux/amd64` + `linux/arm64`):\n"
-              f"- `jms1717/8mblocal:{full_ver}`\n"
-              f"- `jms1717/8mblocal:latest`\n\n"
               f"### Platform Artifacts\n"
-              f"- **Windows x64:** `8mblocal-Setup-v{display_ver}-x64.exe`, `8mblocal-v{display_ver}-windows-x64.exe`, `8mblocal_{full_ver}_x64.msix` (Microsoft Store submission)\n"
-              f"- **Windows ARM64:** `8mblocal-Setup-v{display_ver}-arm64.exe`, `8mblocal-v{display_ver}-windows-arm64.exe`, `8mblocal_{full_ver}_arm64.msix` (Microsoft Store submission)\n"
-              f"- **macOS Apple Silicon (ARM64):** `8mblocal_{full_ver}_macos_arm64.dmg`\n"
-              f"- **Android:** `8mblocal-{display_ver}-android.apk` (signed), `8mblocal-{display_ver}-android.aab` (Google Play bundle)\n"
-              f"- **Docker Compose configs:** `8mblocal-v{display_ver}-docker-compose-configs.zip`\n"
+              f"- **Linux x86_64:** `8mblocal-v{display_ver}-linux-x86_64.tar.gz`\n"
+              f"- **Linux ARM64:** `8mblocal-v{display_ver}-linux-arm64.tar.gz`\n"
+              f"{android_lines}"
               f"- **Checksums:** `SHA256SUMS.txt`\n"
           )
           Path("/tmp/release/notes.md").write_text(notes, encoding="utf-8")

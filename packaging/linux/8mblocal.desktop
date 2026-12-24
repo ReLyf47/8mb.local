@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=8mb.local
+GenericName=Video Compressor
+Comment=Native GPU-accelerated target-size video compressor
+Exec=8mblocal %F
+Icon=8mblocal
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;video/mpeg;video/mp2t;
+StartupWMClass=8mblocal
+Keywords=video;compress;ffmpeg;nvenc;vaapi;av1;hevc;h264;

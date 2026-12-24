@@ -1,0 +1,97 @@
+name: Build native Linux app
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'VERSION'
+      - 'assets/**'
+      - 'crates/**'
+      - 'packaging/**'
+      - 'scripts/**'
+      - '.github/workflows/linux-native.yml'
+  push:
+    branches: [main, master]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify version synchronization
+        run: bash scripts/check-version.sh
+
+      - name: Run unit and integration tests
+        run: cargo test --workspace --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --bin 8mblocal
+
+      - name: Smoke test release binary
+        run: |
+          ./target/release/8mblocal --version
+          ./target/release/8mblocal hw
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          ffmpeg -hide_banner -loglevel error -y \
+            -f lavfi -i testsrc=duration=4:size=1280x720:rate=30 \
+            -f lavfi -i sine=frequency=440:duration=4 \
+            -c:v libx264 -preset ultrafast -c:a aac "$tmpdir/sample.mp4"
+          ./target/release/8mblocal probe "$tmpdir/sample.mp4" --json
+          ./target/release/8mblocal compress "$tmpdir/sample.mp4" \
+            --size 1 --codec libx264 --preset p1 --audio aac \
+            -o "$tmpdir/out.mp4"
+          test -s "$tmpdir/out.mp4"
+          ffprobe -v error -show_entries stream=codec_type,codec_name -of default=nw=1 "$tmpdir/out.mp4"
+
+      - name: Package portable Linux tarball
+        run: |
+          bash scripts/package-linux.sh
+          (cd dist && sha256sum -c "8mblocal-v"*"-linux-${{ matrix.arch }}.tar.gz.sha256")
+          tar -tzf "dist/8mblocal-v"*"-linux-${{ matrix.arch }}.tar.gz"
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 8mblocal-linux-${{ matrix.arch }}
+          path: |
+            dist/8mblocal-v*-linux-${{ matrix.arch }}.tar.gz
+            dist/8mblocal-v*-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error

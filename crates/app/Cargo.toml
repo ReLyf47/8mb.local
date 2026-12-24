@@ -1,0 +1,24 @@
+[package]
+name = "eightmb-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Native Linux GPU workstation GUI and CLI for 8mb.local"
+
+[[bin]]
+name = "8mblocal"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+eframe = "0.38.1"
+egui = "0.38.1"
+eightmb-core = { path = "../core" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+open = "5.4"
+rfd = "0.18.0"
+serde_json = "1.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.30", features = ["v4"] }
